@@ -32,11 +32,27 @@
 
   #app {
     display: grid; height: 100vh; gap: 10px; padding: 12px 14px;
-    grid-template-rows: auto auto minmax(0,1fr) auto auto;
-    grid-template-columns: minmax(0,11fr) minmax(0,9fr);
-    grid-template-areas: "hdr hdr" "ask ask" "answer feed" "map map" "receipt receipt";
-    max-width: 1500px; margin: 0 auto;
+    grid-template-rows: auto auto minmax(0,1fr) 208px auto;
+    grid-template-columns: 290px minmax(0,1fr) minmax(0,0.95fr);
+    grid-template-areas: "hdr hdr hdr" "ask ask ask" "left answer feed"
+                         "left map map" "receipt receipt receipt";
+    max-width: 1560px; margin: 0 auto;
   }
+  /* left rail: the session — questions asked + the memory being built */
+  #left { grid-area: left; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+  #qstream { flex: 0 1 44%; }
+  #qlist { overflow-y: auto; flex: 1; padding: 2px 8px 8px; }
+  .qi { padding: 7px 8px; border-radius: 8px; animation: rise 0.25s ease; }
+  .qi + .qi { margin-top: 2px; }
+  .qi .qt { font-size: 13px; color: var(--ink); display: -webkit-box;
+            -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .qi .qm { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .qi .qm b { color: var(--ink-2); }
+  .qi.now { background: rgba(57,135,229,0.10); }
+  .qi.now .qm { color: var(--s1); }
+  #kg { flex: 1; }
+  #kgcv { flex: 1; min-height: 0; width: 100%; display: block; cursor: crosshair; }
+  #kg .legend { padding: 0 12px 8px; color: var(--muted); font-size: 11px; }
 
   /* ── header ─────────────────────────────────────────── */
   #hdr { grid-area: hdr; display: flex; align-items: baseline; gap: 14px; padding: 2px 2px 0; }
@@ -124,14 +140,14 @@
   .fe .ttl .loc { color: var(--s1); font-weight: 600; }
   .fe .cost { color: var(--ink-2); font-size: 14.5px; text-align: right; white-space: nowrap; }
   .fe { cursor: pointer; }
-  .fe .why { grid-column: 2 / 4; color: var(--muted); font-size: 13px;
-             display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical;
+  /* collapsed rows are ONE line; the open (newest) row shows result + reasoning */
+  .fe .why, .fe .res { display: none; }
+  .fe .ttl { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical;
              overflow: hidden; }
-  .fe .res { grid-column: 2 / 4; color: var(--ink-2); font-size: 13.5px;
-             border-left: 2px solid var(--grid); padding-left: 8px; margin-top: 2px;
-             display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
-             overflow: hidden; }
-  .fe.open .why, .fe.open .res { -webkit-line-clamp: unset; max-height: none; }
+  .fe.open .ttl { -webkit-line-clamp: unset; }
+  .fe.open .why { display: block; grid-column: 2 / 4; color: var(--muted); font-size: 13px; }
+  .fe.open .res { display: block; grid-column: 2 / 4; color: var(--ink-2); font-size: 13.5px;
+                  border-left: 2px solid var(--grid); padding-left: 8px; margin-top: 2px; }
   .fe.verify-ok .ic { color: var(--good); }
   .fe.verify-bad .ic { color: var(--bad); }
   .fe.err .ttl, .fe.err .ic { color: var(--bad); }
@@ -201,6 +217,23 @@
     <button id="fresh" class="ghost" title="forget everything learned (keeps the indexed videos)">start fresh</button>
   </div>
 
+  <div id="left">
+    <div class="card" id="qstream">
+      <h2>Questions asked</h2>
+      <div id="qlist"></div>
+    </div>
+    <div class="card" id="kg">
+      <h2>Memory graph — grows as it learns</h2>
+      <canvas id="kgcv"></canvas>
+      <div class="legend"><span style="color:#9085e9">●</span> question ·
+        <span style="color:#3987e5">●</span> observation ·
+        <span style="color:#d95926">■</span> video ·
+        <span style="color:#0ca30c">—</span> confirmed ·
+        <span style="color:#d03b3b">—</span> disputed ·
+        <span style="color:#5598e7">┄</span> remembered</div>
+    </div>
+  </div>
+
   <div class="card" id="answer">
     <h2>Answer — and how sure it is <span id="live-cost" class="num" style="float:right;color:var(--ink-2)"></span></h2>
     <div id="status">idle — ask a question about the videos below</div>
@@ -267,13 +300,39 @@ const S = {
 };
 
 /* ── websocket ─────────────────────────────────────────── */
-let ws, wsTries = 0;
+let ws, wsTries = 0, replayBuf = [];
 function connect() {
   S.replaying = true;   // history replay (incl. reconnects) renders unanimated
+  replayBuf = [];
   ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
   ws.onopen = () => { wsTries = 0; };
-  ws.onmessage = (m) => handle(JSON.parse(m.data));
+  ws.onmessage = (m) => {
+    const ev = JSON.parse(m.data);
+    if (S.replaying && ev.type !== "live") { replayBuf.push(ev); return; }
+    if (ev.type === "live") {
+      // replay only the LAST question into the feed; older questions live in
+      // the stream rail — "one question at a time in the chat window"
+      const starts = replayBuf.filter(e => e.type === "ask_start");
+      const lastRun = starts.length ? starts[starts.length - 1].run : null;
+      const lastTag = lastRun && lastRun.includes("_") && lastRun.startsWith("cmp")
+        ? lastRun.slice(4) : null;
+      for (const e of replayBuf) {
+        const sameQuestion = lastRun && (e.run === lastRun ||
+          (lastTag && e.run.startsWith("cmp") && e.run.endsWith(lastTag)) ||
+          e.run === "system");
+        if (sameQuestion) handle(e);
+        else handleQuiet(e);   // state only (stream, graph, curves) — no feed rows
+      }
+      replayBuf = [];
+    }
+    handle(ev);
+  };
   ws.onclose = () => { setTimeout(connect, Math.min(5000, 400 * ++wsTries)); toast("reconnecting…"); };
+}
+function handleQuiet(ev) {
+  // absorb an event into state without touching the feed
+  const noFeed = S._noFeed; S._noFeed = true;
+  try { handle(ev); } finally { S._noFeed = noFeed; }
 }
 refreshState().then(connect);   // roster first, so replayed events resolve names
 
@@ -294,6 +353,20 @@ async function refreshState() {
     if (v0 && !clip.src) {
       clip.src = location.origin + v0.media_url + "#t=45";
       $("cliplabel").textContent = "the eye — idle (plays whatever the agent pays to watch)";
+    }
+    // seed the memory graph + question stream from the server once
+    if (!S._kgSeeded) {
+      S._kgSeeded = true;
+      try {
+        const g = await (await fetch("/api/graph")).json();
+        kgSeed(g);
+        for (const q of g.questions) {
+          qstreamAdd(q.id, q.text, false);
+          qstreamFinish(q.id, q.confidence, q.spent_cents);
+        }
+        const newest = $("qlist").firstElementChild;
+        if (newest) newest.classList.remove("now");
+      } catch (e) {}
     }
   } catch (e) { setTimeout(refreshState, 1500); /* server warming up */ }
 }
@@ -343,7 +416,10 @@ function handle(ev) {
     }
     const r = runSlot(run);
     r.budget = p.budget_cents;
+    r.qid = p.question_id;
     S.activeQuestion = p.question;
+    qstreamAdd(p.question_id, p.question, anim);
+    kgNode(p.question_id, "q", (p.question || "").slice(0, 26));
     setBusy(true);
     if (S.mode !== "compare") {
       $("runmeta").innerHTML = `<b class="num">0¢</b> spent of ${cents(p.budget_cents)} allowed`;
@@ -359,6 +435,8 @@ function handle(ev) {
     feedItem("↺", `remembered <span class="loc">${n} thing${n>1?"s":""}</span> from earlier questions — worth ${cents(p.saved_cents)}, free now` +
       (contested ? ` <span class="badge contested">${contested} DISPUTED</span>` : ""),
       "", "0¢", anim);
+    const r0 = S.runs[run];
+    if (r0 && r0.qid) for (const h of p.hits) kgEdge(r0.qid, h.id, "reused");
   }
   else if (type === "glance_start") {
     feedItem("◌", `search “${esc(p.query)}”`, p.rationale, cents(p.price_cents, true), anim);
@@ -366,6 +444,12 @@ function handle(ev) {
   else if (type === "glance_result") {
     const n = (p.hits||[]).length;
     lastFeedResult(n ? `${n} hit(s): ` + p.hits.slice(0,3).map(h => vidName(h.tl_video_id) + " @ " + mmss(h.start_s)).join(" · ") : "no hits");
+    const r0 = S.runs[run];
+    if (p.obs_id && r0 && r0.qid) {
+      kgNode(p.obs_id, "obs", "", { kind: "glance", state: "glanced",
+                                    text: `search "${p.query}"`, near: r0.qid });
+      kgEdge(r0.qid, p.obs_id, "caused");
+    }
   }
   else if (type === "saccade_start") {
     S.liveRegion = { video_id: p.video_id, start_s: p.start_s, end_s: p.end_s, t0: Date.now() };
@@ -378,6 +462,13 @@ function handle(ev) {
     lastFeedResult(esc(String(p.text || "").slice(0, 300)));
     bumpCoverage(p.video_id, p.start_s, p.end_s);
     drawMap();
+    const r0 = S.runs[run];
+    if (p.obs_id && r0 && r0.qid) {
+      kgNode(p.obs_id, "obs", "", { kind: "saccade", state: "glanced",
+                                    cents: p.cents, text: p.text, near: r0.qid });
+      kgEdge(r0.qid, p.obs_id, "caused");
+      kgEdge(p.obs_id, "v:" + p.video_id, "of");
+    }
   }
   else if (type === "verify_start") {
     feedItem("⁇", `double-check with a second AI — “${esc(p.claim)}”`, p.rationale, cents(p.price_cents, true), anim);
@@ -401,6 +492,15 @@ function handle(ev) {
       msg = `rival reading not found — the claim survives, but unproven`;
     }
     lastFeedResult(msg, true);
+    const r0 = S.runs[run];
+    if (p.verify_obs_id && r0 && r0.qid) {
+      kgNode(p.verify_obs_id, "obs", "", { kind: "verify", state: p.state,
+                                           text: p.claim, near: p.obs_id });
+      kgEdge(r0.qid, p.verify_obs_id, "caused");
+      kgEdge(p.verify_obs_id, p.obs_id,
+             p.state === "verified" ? "confirm" : p.state === "contested" ? "contra" : "caused");
+      const target = KG.byId[p.obs_id]; if (target) target.state = p.state;
+    }
   }
   else if (type === "belief") {
     const r = runSlot(run);
@@ -413,6 +513,7 @@ function handle(ev) {
     const r = runSlot(run);
     r.done = true; r.final = p; r.answer = p.answer; r.conf = p.confidence; r.spent = p.spent_cents;
     r.curve.push({ x: p.spent_cents, y: p.confidence, note: "final · " + p.stop_reason });
+    if (r.qid) qstreamFinish(r.qid, p.confidence, p.spent_cents);
     feedItem("■", `${labelFor(run)}final answer — <b class="num">${p.confidence.toFixed(2)}</b> sure, <b class="num">${cents(p.spent_cents)}</b> spent (${esc(p.stop_reason.replace(/_/g, " "))})`, "", "", anim);
     drawAnswer(); drawChart();
   }
@@ -421,6 +522,7 @@ function handle(ev) {
     feedItem("!", `error in ${esc(p.tool || p.where || "run")}`, esc(p.error||""), "", anim, "err");
   }
   else if (type === "idle") { setBusy(false); refreshState(); }
+  else if (type === "fresh" && !S.replaying) { location.reload(); }
 
   if (!S.replaying) {
     $("live-cost").textContent = currentSpendLine();
@@ -466,6 +568,7 @@ function feedItem(icon, title, why, cost, anim, cls="") {
     `<div class="cost num">${cost}</div>` + (why ? `<div class="why">${esc(why)}</div>` : "");
   d.onclick = () => d.classList.toggle("open");
   newestRow = d;
+  if (S._noFeed) return d;       // replayed older questions: state only
   if (anim) {
     feedQueue.push(d);           // live: staggered entrance
   } else {
@@ -633,6 +736,148 @@ chart.addEventListener("mousemove", (e) => {
   else hideTip();
 });
 chart.addEventListener("mouseleave", hideTip);
+
+/* ── question stream (left rail) ───────────────────────── */
+const QS = { items: {} };  // question_id → element
+function qstreamAdd(qid, text, anim) {
+  if (QS.items[qid]) return QS.items[qid];
+  const d = document.createElement("div");
+  d.className = "qi now"; if (!anim) d.style.animation = "none";
+  d.innerHTML = `<div class="qt">${esc(text)}</div><div class="qm">asking…</div>`;
+  for (const prev of $("qlist").children) prev.classList.remove("now");
+  $("qlist").prepend(d);
+  QS.items[qid] = d;
+  return d;
+}
+function qstreamFinish(qid, conf, spent) {
+  const d = QS.items[qid]; if (!d) return;
+  d.querySelector(".qm").innerHTML =
+    `<b class="num">${(conf ?? 0).toFixed(2)}</b> sure · <b class="num">${cents(spent ?? 0)}</b>`;
+}
+
+/* ── memory graph: hand-rolled force layout ────────────── */
+const KG = { nodes: [], edges: [], byId: {}, hover: null };
+const kgcv = $("kgcv");
+function kgNode(id, type, label, extra = {}) {
+  if (KG.byId[id]) return KG.byId[id];
+  const W = kgcv.clientWidth || 280, H = kgcv.clientHeight || 240;
+  // spawn near an anchor node for organic growth
+  const anchor = extra.near && KG.byId[extra.near];
+  const x = anchor ? anchor.x + (Math.random() - 0.5) * 40 : W/2 + (Math.random() - 0.5) * 60;
+  const y = anchor ? anchor.y + (Math.random() - 0.5) * 40 : H/2 + (Math.random() - 0.5) * 60;
+  const n = { id, type, label: label || "", x, y, vx: 0, vy: 0, ...extra };
+  KG.nodes.push(n); KG.byId[id] = n;
+  if (KG.nodes.length > 170) {  // cap: drop oldest obs to avoid a hairball
+    const idx = KG.nodes.findIndex(m => m.type === "obs");
+    if (idx >= 0) { delete KG.byId[KG.nodes[idx].id]; KG.nodes.splice(idx, 1); }
+  }
+  return n;
+}
+function kgEdge(a, b, kind) {
+  if (!KG.byId[a] || !KG.byId[b]) return;
+  if (KG.edges.some(e => e.a === a && e.b === b && e.kind === kind)) return;
+  KG.edges.push({ a, b, kind });
+}
+function kgClear() { KG.nodes = []; KG.edges = []; KG.byId = {}; }
+function kgSeed(g) {
+  for (const v of g.videos) kgNode("v:" + v.id, "video", v.id);
+  for (const q of g.questions) {
+    kgNode(q.id, "q", (q.text || "").slice(0, 26), { conf: q.confidence });
+  }
+  for (const o of [...g.obs].reverse()) {
+    kgNode(o.id, "obs", "", { kind: o.kind, state: o.state, cents: o.cents,
+                              text: o.text, near: o.qid });
+    if (o.qid && KG.byId[o.qid]) kgEdge(o.qid, o.id, "caused");
+    if (o.video_id) kgEdge(o.id, "v:" + o.video_id, "of");
+  }
+  for (const e of g.confirms) kgEdge(e.a, e.b, e.kind === "CONFIRMS" ? "confirm" : "contra");
+  for (const r of g.reused) kgEdge(r.q, r.o, "reused");
+}
+function kgStep() {
+  const W = kgcv.clientWidth, H = kgcv.clientHeight;
+  if (!W || !H) return;
+  const N = KG.nodes;
+  for (let i = 0; i < N.length; i++) {
+    const a = N[i];
+    let fx = (W/2 - a.x) * 0.004, fy = (H/2 - a.y) * 0.004;  // gentle gravity
+    for (let j = 0; j < N.length; j++) {
+      if (i === j) continue;
+      const b = N[j], dx = a.x - b.x, dy = a.y - b.y;
+      const d2 = dx*dx + dy*dy + 40;
+      const f = 340 / d2;
+      fx += dx * f; fy += dy * f;
+    }
+    a.vx = (a.vx + fx) * 0.82; a.vy = (a.vy + fy) * 0.82;
+  }
+  for (const e of KG.edges) {
+    const a = KG.byId[e.a], b = KG.byId[e.b]; if (!a || !b) continue;
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const d = Math.sqrt(dx*dx + dy*dy) || 1;
+    const rest = e.kind === "of" ? 46 : 30;
+    const f = (d - rest) * 0.012;
+    a.vx += dx/d * f; a.vy += dy/d * f; b.vx -= dx/d * f; b.vy -= dy/d * f;
+  }
+  for (const n of N) {
+    n.x = Math.max(8, Math.min(W-8, n.x + n.vx));
+    n.y = Math.max(8, Math.min(H-8, n.y + n.vy));
+  }
+}
+function kgDraw() {
+  const W = kgcv.clientWidth, H = kgcv.clientHeight;
+  if (!W || !H) return;
+  const dpr = devicePixelRatio || 1;
+  if (kgcv.width !== W*dpr) { kgcv.width = W*dpr; kgcv.height = H*dpr; }
+  const ctx = kgcv.getContext("2d");
+  ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,W,H);
+  const ecol = { caused: "#383835", of: "#2c2c2a", confirm: "#0ca30c",
+                 contra: "#d03b3b", reused: "#5598e7" };
+  for (const e of KG.edges) {
+    const a = KG.byId[e.a], b = KG.byId[e.b]; if (!a || !b) continue;
+    ctx.strokeStyle = ecol[e.kind] || "#383835";
+    ctx.lineWidth = (e.kind === "confirm" || e.kind === "contra") ? 1.6 : 1;
+    ctx.setLineDash(e.kind === "reused" ? [3,3] : []);
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  for (const n of KG.nodes) {
+    if (n.type === "video") {
+      ctx.fillStyle = "#d95926"; ctx.fillRect(n.x-5, n.y-5, 10, 10);
+      ctx.fillStyle = css("--ink-2"); ctx.font = "600 10.5px " + css("--font");
+      ctx.fillText(n.label, n.x + 8, n.y + 3.5);
+    } else if (n.type === "q") {
+      ctx.fillStyle = "#9085e9"; ctx.beginPath(); ctx.arc(n.x, n.y, 5.5, 0, 7); ctx.fill();
+    } else {
+      const r = n.kind === "glance" ? 2.6 : n.kind === "verify" ? 3.2 : 4;
+      ctx.fillStyle = n.state === "contested" ? "#d03b3b"
+                    : n.state === "verified" ? "#0ca30c" : "#3987e5";
+      ctx.beginPath(); ctx.arc(n.x, n.y, r, 0, 7); ctx.fill();
+    }
+  }
+  if (KG.hover) {
+    const n = KG.hover;
+    ctx.strokeStyle = css("--ink"); ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.arc(n.x, n.y, 8, 0, 7); ctx.stroke();
+  }
+}
+(function kgLoop() { kgStep(); kgDraw(); requestAnimationFrame(kgLoop); })();
+kgcv.addEventListener("mousemove", (e) => {
+  const rect = kgcv.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  let best = null, bd = 12;
+  for (const n of KG.nodes) {
+    const d = Math.hypot(n.x - mx, n.y - my);
+    if (d < bd) { bd = d; best = n; }
+  }
+  KG.hover = best;
+  if (best) {
+    const body = best.type === "q" ? `<b>Q:</b> ${esc(best.label)}…`
+      : best.type === "video" ? `<b>video:</b> ${esc(best.label)}`
+      : `<b>${esc(best.kind || "obs")}</b> · ${esc(best.state || "")} · ${cents(best.cents || 0)}` +
+        `<div class="t2">${esc((best.text || "").slice(0, 140))}</div>`;
+    showTip(e, body);
+  } else hideTip();
+});
+kgcv.addEventListener("mouseleave", () => { KG.hover = null; hideTip(); });
 
 /* ── the eye: ambient clip window ──────────────────────── */
 const clip = $("clip");

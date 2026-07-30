@@ -398,6 +398,28 @@ class MemoGraph:
             "marginal_multiple": (round(one_pass / avg_q, 1) if avg_q else None),
         }
 
+    def graph_snapshot(self, max_obs: int = 90) -> dict:
+        """The memo graph, shaped for live visualization."""
+        videos = self.run(
+            "MATCH (v:Video) WHERE v.fovea = true RETURN v.id AS id, v.title AS title")
+        questions = self.run(
+            "MATCH (q:Q) WHERE q.text IS NOT NULL "
+            "RETURN q.id AS id, q.text AS text, q.confidence AS confidence, "
+            "q.spent_cents AS spent_cents, q.at AS at ORDER BY q.at")
+        obs = self.run(
+            "MATCH (o:Obs) OPTIONAL MATCH (o)-[:OF]->(v:Video) "
+            "RETURN o.id AS id, o.kind AS kind, o.state AS state, o.cents AS cents, "
+            "o.text AS text, o.start_s AS start_s, o.end_s AS end_s, "
+            "o.question_id AS qid, v.id AS video_id "
+            "ORDER BY o.at DESC LIMIT $n", n=max_obs)
+        confirms = self.run(
+            "MATCH (a:Obs)-[r:CONFIRMS|CONTRADICTS]->(b:Obs) "
+            "RETURN a.id AS a, b.id AS b, type(r) AS kind")
+        reused = self.run(
+            "MATCH (q:Q)-[:REUSED]->(o:Obs) RETURN q.id AS q, o.id AS o")
+        return {"videos": videos, "questions": questions, "obs": obs,
+                "confirms": confirms, "reused": reused}
+
     def reset_learning(self) -> None:
         """Forget everything learned; keep the indexed videos (paid infrastructure)."""
         self.run("MATCH (o:Obs) DETACH DELETE o")

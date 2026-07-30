@@ -114,6 +114,11 @@ async def api_reset():
     return {"ok": True}
 
 
+@app.get("/api/graph")
+async def api_graph():
+    return get_memo().graph_snapshot()
+
+
 @app.get("/api/state")
 async def api_state():
     m = get_memo()
