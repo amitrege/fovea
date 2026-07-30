@@ -65,6 +65,83 @@ class AskBody(BaseModel):
     no_recall: bool = False
 
 
+# The auto-demo: a story arc over the seed corpus — cold looks, then memory
+# paying off, then cross-video reasoning. Runs one question at a time.
+DEMO_QUESTIONS = [
+    "Who bullies the rabbit at the start of Big Buck Bunny, and how?",
+    "How does the rabbit get revenge on the animals that bullied it?",
+    "What traps or weapons does the rabbit build, exactly?",
+    "What kind of world is Elephants Dream set in — describe its mood.",
+    "Who are the two characters in Elephants Dream, and what happens between them at the end?",
+    "How do the endings of the two films differ in tone?",
+]
+
+_stream = {"on": False}
+
+
+class StreamBody(BaseModel):
+    budget_cents: float | None = None
+    questions: list[str] | None = None
+
+
+@app.post("/api/stream")
+async def api_stream(body: StreamBody):
+    if _stream["on"]:
+        return JSONResponse({"error": "a question stream is already running"}, status_code=409)
+    with _lock:
+        if _active["run"]:
+            return JSONResponse({"error": "a run is active — wait for it to finish"},
+                                status_code=409)
+    try:
+        e = engine()
+    except Exception as ex:
+        return JSONResponse({"error": f"engine init failed: {ex}"}, status_code=500)
+    questions = [q for q in (body.questions or DEMO_QUESTIONS) if q.strip()][:12]
+    budget = body.budget_cents
+    _stream["on"] = True
+
+    def work():
+        import time as _t
+        bus.emit("stream_start", "system", {"total": len(questions)})
+        try:
+            for i, q in enumerate(questions):
+                if not _stream["on"]:
+                    break
+                claimed = False
+                while _stream["on"] and not claimed:  # wait out any manual ask
+                    with _lock:
+                        if not _active["run"]:
+                            _active["run"] = f"stream_{i}"
+                            claimed = True
+                    if not claimed:
+                        _t.sleep(1)
+                if not claimed:
+                    break
+                bus.emit("stream_next", "system", {"i": i + 1, "total": len(questions),
+                                                   "question": q})
+                try:
+                    asyncio.run(e.ask(q, budget))
+                except Exception as ex:
+                    bus.emit("error", "system", {"where": "stream", "error": str(ex)[:200]})
+                finally:
+                    bus.emit("idle", "system", {})
+                    with _lock:
+                        _active["run"] = None
+                _t.sleep(4)  # a breath between questions so viewers can read the final
+        finally:
+            _stream["on"] = False
+            bus.emit("stream_done", "system", {})
+
+    threading.Thread(target=work, daemon=True).start()
+    return {"ok": True, "total": len(questions)}
+
+
+@app.post("/api/stream/stop")
+async def api_stream_stop():
+    _stream["on"] = False
+    return {"ok": True}
+
+
 def _run_in_thread(coro_factory):
     def work():
         try:

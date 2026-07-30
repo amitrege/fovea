@@ -213,6 +213,7 @@
       <span class="num" id="budgetv">12¢</span>
     </div>
     <button id="go">Ask</button>
+    <button id="play" title="auto-demo: runs a stream of questions one by one">▶ auto-demo</button>
     <button id="cmp" class="ghost" title="same question at budget/10 vs budget — memory off for both">A/B</button>
     <button id="fresh" class="ghost" title="forget everything learned (keeps the indexed videos)">start fresh</button>
   </div>
@@ -521,8 +522,22 @@ function handle(ev) {
   else if (type === "error") {
     feedItem("!", `error in ${esc(p.tool || p.where || "run")}`, esc(p.error||""), "", anim, "err");
   }
-  else if (type === "idle") { setBusy(false); refreshState(); }
+  else if (type === "idle") { if (!S.streaming) setBusy(false); refreshState(); }
   else if (type === "fresh" && !S.replaying) { location.reload(); }
+  else if (type === "stream_start") {
+    S.streaming = true; setBusy(true);
+    $("play").disabled = false; $("play").textContent = "■ stop demo";
+    if (anim) toast(`auto-demo: ${p.total} questions, one by one`);
+  }
+  else if (type === "stream_next") {
+    $("q").value = p.question;   // the question being asked, visibly
+    if (anim) setStatus(`question ${p.i} of ${p.total} — asking…`);
+  }
+  else if (type === "stream_done") {
+    S.streaming = false; setBusy(false);
+    $("play").textContent = "▶ auto-demo";
+    if (anim) toast("auto-demo finished");
+  }
 
   if (!S.replaying) {
     $("live-cost").textContent = currentSpendLine();
@@ -1051,6 +1066,7 @@ function hideTip() { $("tip").style.display = "none"; }
 $("budget").oninput = () => $("budgetv").textContent = $("budget").value + "¢";
 function setBusy(b) {
   $("go").disabled = b; $("cmp").disabled = b;
+  $("play").disabled = b && !S.streaming;   // while streaming, play = stop button
   $("spinner").style.display = b ? "block" : "none";
 }
 async function submit(compare) {
@@ -1070,6 +1086,17 @@ async function submit(compare) {
 }
 $("go").onclick = () => submit(false);
 $("cmp").onclick = () => submit(true);
+$("play").onclick = async () => {
+  if (S.streaming) {
+    await fetch("/api/stream/stop", { method: "POST" }).catch(() => {});
+    return;
+  }
+  const res = await fetch("/api/stream", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ budget_cents: +$("budget").value }),
+  }).catch(() => null);
+  if (!res || !res.ok) toast(res ? ((await res.json().catch(()=>({}))).error || "couldn't start") : "server unreachable");
+};
 // two-step wipe: first click arms, second click within 3s executes (no modal dialogs)
 $("fresh").onclick = async () => {
   const b = $("fresh");
