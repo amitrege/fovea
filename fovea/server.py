@@ -1,0 +1,146 @@
+"""The demo server: one page, one WebSocket, one engine.
+
+    uv run uvicorn fovea.server:app --port 8465
+
+Engine runs in a worker thread (its own asyncio loop) so metered perception
+calls can never stall the UI stream.
+"""
+
+import asyncio
+import pathlib
+import threading
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
+
+from .config import cfg
+from .engine import Engine
+from .events import EventBus
+from .ledger import SessionGuard
+from .memo import get_memo
+from .perception import RealPerception
+
+UI = pathlib.Path(__file__).resolve().parent / "ui" / "index.html"
+MEDIA = pathlib.Path(__file__).resolve().parent.parent / "media"
+
+app = FastAPI(title="fovea")
+
+if MEDIA.is_dir():
+    from fastapi.staticfiles import StaticFiles
+
+    app.mount("/media", StaticFiles(directory=MEDIA), name="media")
+
+
+def _media_url(video: dict) -> str | None:
+    """Local media file for a video, if present (ambient clip window)."""
+    name = video.get("media_file")
+    if name and (MEDIA / name).exists():
+        return f"/media/{name}"
+    return None
+
+bus = EventBus()
+guard = SessionGuard(cfg.session_cap_cents)
+_engine: Engine | None = None
+_active: dict = {"run": None}
+_lock = threading.Lock()
+
+
+def engine() -> Engine:
+    global _engine
+    if _engine is None:
+        _engine = Engine(memo=get_memo(), perception=RealPerception(), bus=bus, guard=guard)
+    return _engine
+
+
+@app.on_event("startup")
+async def _startup():
+    bus.attach_loop(asyncio.get_running_loop())
+
+
+class AskBody(BaseModel):
+    question: str
+    budget_cents: float | None = None
+    compare: bool = False
+    no_recall: bool = False
+
+
+def _run_in_thread(coro_factory):
+    def work():
+        try:
+            asyncio.run(coro_factory())
+        finally:
+            bus.emit("idle", "system", {})   # emit BEFORE releasing the lock —
+            with _lock:                       # else a fast next POST races the
+                _active["run"] = None         # stale idle re-enabling buttons
+
+    threading.Thread(target=work, daemon=True).start()
+
+
+@app.post("/api/ask")
+async def api_ask(body: AskBody):
+    q = body.question.strip()
+    if not q:
+        return JSONResponse({"error": "empty question"}, status_code=400)
+    with _lock:
+        if _active["run"]:
+            return JSONResponse({"error": "a run is already active"}, status_code=409)
+        _active["run"] = "pending"
+    try:
+        e = engine()
+    except Exception as ex:
+        with _lock:
+            _active["run"] = None
+        return JSONResponse({"error": f"engine init failed: {ex}"}, status_code=500)
+    if body.compare:
+        lo = max(1.0, round((body.budget_cents or 30.0) / 10.0))
+        hi = body.budget_cents or 30.0
+        _run_in_thread(lambda: e.compare(q, budgets=(lo, hi)))
+        return {"mode": "compare", "budgets": [lo, hi]}
+    _run_in_thread(lambda: e.ask(q, body.budget_cents, use_recall=not body.no_recall))
+    return {"mode": "ask", "budget_cents": body.budget_cents or cfg.default_budget_cents}
+
+
+@app.get("/api/state")
+async def api_state():
+    m = get_memo()
+    videos = m.videos()
+    for v in videos:
+        v["media_url"] = _media_url(v)
+    return {
+        "videos": videos,
+        "coverage": {v["id"]: m.coverage(v["id"]) for v in videos},
+        "session": m.session_totals(),
+        "counterfactual": m.eager_counterfactual(),
+        "session_cap_cents": cfg.session_cap_cents,
+        "session_spent_cents": guard.spent_cents,
+        "active": _active["run"] is not None,
+        "prices": {
+            "analyze_per_min": cfg.prices.analyze_per_min,
+            "search_call": cfg.prices.search_call,
+            "index_per_min": cfg.prices.index_per_min,
+            "est_kinds": list(cfg.prices.est_kinds),
+        },
+    }
+
+
+@app.websocket("/ws")
+async def ws(sock: WebSocket):
+    await sock.accept()
+    snap, q = bus.subscribe_with_history(400)
+    try:
+        for ev in snap:
+            await sock.send_text(ev.to_json())
+        await sock.send_text('{"type":"live","run":"system","payload":{},"spent_cents":0,"t":0}')
+        while True:
+            ev = await q.get()
+            await sock.send_text(ev.to_json())
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        bus.unsubscribe(q)
+
+
+@app.get("/")
+async def index():
+    return FileResponse(UI)

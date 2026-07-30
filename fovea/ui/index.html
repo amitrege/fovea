@@ -1,0 +1,718 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FOVEA — test-time compute for video</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --page: #0d0d0d;
+    --surface: #1a1a19;
+    --ink: #ffffff;
+    --ink-2: #c3c2b7;
+    --muted: #898781;
+    --grid: #2c2c2a;
+    --baseline: #383835;
+    --ring: rgba(255,255,255,0.10);
+    --s1: #3987e5;           /* series 1: blue (single run, compare-high) */
+    --s2: #d95926;           /* series 2: orange (compare-low) */
+    --good: #0ca30c;
+    --bad: #d03b3b;
+    --warn: #fab219;
+    --font: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: var(--page); color: var(--ink); font-family: var(--font);
+    font-size: 15px; line-height: 1.45; overflow: hidden;   /* projector-size type */
+  }
+  .num { font-variant-numeric: tabular-nums; }
+
+  #app {
+    display: grid; height: 100vh; gap: 10px; padding: 12px 14px;
+    grid-template-rows: auto auto minmax(0,1fr) auto auto;
+    grid-template-columns: minmax(0,11fr) minmax(0,9fr);
+    grid-template-areas: "hdr hdr" "ask ask" "answer feed" "map map" "receipt receipt";
+    max-width: 1500px; margin: 0 auto;
+  }
+
+  /* ── header ─────────────────────────────────────────── */
+  #hdr { grid-area: hdr; display: flex; align-items: baseline; gap: 14px; padding: 2px 2px 0; }
+  #hdr .brand { font-size: 19px; font-weight: 700; letter-spacing: 0.16em; }
+  #hdr .brand em { font-style: normal; color: var(--s1); }
+  #hdr .tag { color: var(--muted); font-size: 12.5px; }
+  #hdr .sess { margin-left: auto; color: var(--ink-2); font-size: 12.5px; display: flex; gap: 16px; }
+  #hdr .sess b { color: var(--ink); font-weight: 600; }
+
+  /* ── ask bar ────────────────────────────────────────── */
+  #ask { grid-area: ask; display: flex; gap: 10px; align-items: center;
+         background: var(--surface); border: 1px solid var(--ring); border-radius: 10px;
+         padding: 10px 12px; }
+  #q { flex: 1; background: transparent; border: none; outline: none; color: var(--ink);
+       font: 15px var(--font); }
+  #q::placeholder { color: var(--muted); }
+  .budget { display: flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 12.5px; }
+  #budget { accent-color: var(--s1); width: 130px; }
+  #budgetv { min-width: 34px; text-align: right; color: var(--ink); font-weight: 600; }
+  button {
+    background: var(--s1); border: none; color: #fff; font: 600 13.5px var(--font);
+    border-radius: 8px; padding: 9px 18px; cursor: pointer;
+  }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button.ghost { background: transparent; border: 1px solid var(--baseline); color: var(--ink-2); }
+  #spinner { width: 14px; height: 14px; border: 2px solid var(--grid); border-top-color: var(--s1);
+             border-radius: 50%; animation: spin 0.9s linear infinite; display: none; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ── cards ──────────────────────────────────────────── */
+  .card { background: var(--surface); border: 1px solid var(--ring); border-radius: 10px;
+          display: flex; flex-direction: column; min-height: 0; }
+  .card h2 { font-size: 11px; font-weight: 600; letter-spacing: 0.14em; color: var(--muted);
+             text-transform: uppercase; padding: 10px 14px 6px; }
+
+  /* answer */
+  #answer { grid-area: answer; }
+  #belief { padding: 2px 14px 8px; display: flex; align-items: baseline; gap: 14px; }
+  #conf { font-size: 34px; font-weight: 700; }
+  #conf small { font-size: 13px; color: var(--muted); font-weight: 500; margin-left: 2px; }
+  #runmeta { color: var(--muted); font-size: 12.5px; }
+  #runmeta b { color: var(--ink-2); font-weight: 600; }
+  #ansbody { padding: 0 14px; overflow-y: auto; flex: 1; color: var(--ink); font-size: 16px; }
+  #ansbody .prov { color: var(--ink-2); }
+  #ansbody .compare-row { border-top: 1px solid var(--grid); padding: 8px 0; }
+  #ansbody .compare-row:first-child { border-top: none; }
+  #cites { padding: 8px 14px 4px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { border: 1px solid var(--baseline); color: var(--ink-2); border-radius: 999px;
+          font-size: 11.5px; padding: 2px 9px; }
+  .chip.v { border-color: var(--good); }
+  #integrity { padding: 0 14px 8px; font-size: 11.5px; color: var(--muted); }
+  #integrity .ok { color: var(--good); }
+  #integrity .flag { color: var(--warn); }
+  #chartwrap { padding: 4px 10px 12px; }
+  #chart { display: block; width: 100%; height: 190px; }
+
+  /* feed */
+  #feed { grid-area: feed; }
+  #feedlist { overflow-y: auto; flex: 1; padding: 2px 6px 10px; }
+  .fe { display: grid; grid-template-columns: 20px 1fr auto; gap: 4px 8px;
+        padding: 7px 8px; border-radius: 8px; animation: rise 0.25s ease; }
+  .fe + .fe { margin-top: 2px; }
+  .fe:hover { background: rgba(255,255,255,0.03); }
+  @keyframes rise { from { opacity: 0; transform: translateY(4px); } }
+  .fe .ic { color: var(--muted); text-align: center; font-size: 13px; padding-top: 1px; }
+  .fe .ttl { font-size: 14px; color: var(--ink); }
+  .fe .ttl .loc { color: var(--s1); font-weight: 600; }
+  .fe .cost { color: var(--ink-2); font-size: 13.5px; text-align: right; white-space: nowrap; }
+  .fe .why { grid-column: 2 / 4; color: var(--muted); font-size: 13px; }
+  .fe .res { grid-column: 2 / 4; color: var(--ink-2); font-size: 13.5px;
+             border-left: 2px solid var(--grid); padding-left: 8px; margin-top: 2px;
+             max-height: 76px; overflow: hidden; }
+  .fe.verify-ok .ic { color: var(--good); }
+  .fe.verify-bad .ic { color: var(--bad); }
+  .fe.err .ttl, .fe.err .ic { color: var(--bad); }
+  .badge { display: inline-block; font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em;
+           border-radius: 4px; padding: 1px 6px; margin-left: 6px; vertical-align: 1px; }
+  .badge.verified { color: var(--good); border: 1px solid var(--good); }
+  .badge.contested { color: var(--bad); border: 1px solid var(--bad); }
+
+  /* map + ambient clip window */
+  #map { grid-area: map; padding-bottom: 10px; }
+  #mapgrid { display: grid; grid-template-columns: 236px 1fr; gap: 4px 14px; padding: 0 14px 2px; }
+  #clipwrap { grid-row: 1 / 4; align-self: start; }
+  #clip { width: 236px; aspect-ratio: 16/9; border-radius: 8px; display: block;
+          background: #000; border: 1px solid var(--ring); }
+  #cliplabel { color: var(--muted); font-size: 11.5px; padding-top: 3px; }
+  .vrow { display: grid; grid-template-columns: 230px 1fr; gap: 12px; align-items: center;
+          padding: 4px 0; }
+  .vrow .vname { font-size: 12.5px; color: var(--ink-2); }
+  .vrow .vname b { color: var(--ink); font-weight: 600; display: block; }
+  .vrow canvas { width: 100%; height: 30px; display: block; border-radius: 4px; cursor: crosshair; }
+
+  /* receipt */
+  #receipt { grid-area: receipt; display: flex; align-items: center; gap: 18px;
+             color: var(--ink-2); font-size: 12.5px; padding: 8px 14px;
+             background: var(--surface); border: 1px solid var(--ring); border-radius: 10px; }
+  #receipt b { color: var(--ink); font-weight: 650; }
+  #receipt .cf { color: var(--muted); }
+  #receipt .cf b { color: var(--warn); }
+  #receipt #expand { margin-left: auto; color: var(--muted); background: none; border: none;
+                     cursor: pointer; font-size: 12px; padding: 2px 6px; }
+  #items { position: fixed; right: 16px; bottom: 54px; width: 430px; max-height: 320px;
+           overflow-y: auto; background: var(--surface); border: 1px solid var(--ring);
+           border-radius: 10px; padding: 10px 12px; display: none; z-index: 30; }
+  #items table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  #items td { padding: 3px 4px; border-top: 1px solid var(--grid); color: var(--ink-2); }
+  #items td:last-child { text-align: right; color: var(--ink); }
+
+  /* tooltip */
+  #tip { position: fixed; pointer-events: none; background: #242423; color: var(--ink);
+         border: 1px solid var(--ring); border-radius: 6px; padding: 6px 9px; font-size: 12px;
+         max-width: 340px; display: none; z-index: 50; }
+  #tip .t2 { color: var(--muted); }
+
+  #toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: 16px;
+           background: #242423; border: 1px solid var(--ring); color: var(--ink-2);
+           padding: 8px 14px; border-radius: 8px; font-size: 13px; display: none; z-index: 60; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="hdr">
+    <div class="brand">F<em>O</em>VEA</div>
+    <div class="tag">watch only what the question needs · test-time compute for video</div>
+    <div class="sess num" id="sess"></div>
+  </div>
+
+  <div id="ask">
+    <div id="spinner"></div>
+    <input id="q" placeholder="Ask the corpus anything — the fovea looks only where your question points…"
+           autocomplete="off">
+    <div class="budget"><span>budget</span>
+      <input type="range" id="budget" min="2" max="40" step="1" value="12">
+      <span class="num" id="budgetv">12¢</span>
+    </div>
+    <button id="go">Ask</button>
+    <button id="cmp" class="ghost" title="same question at budget/10 vs budget — memory off for both">A/B</button>
+  </div>
+
+  <div class="card" id="answer">
+    <h2>Answer <span id="live-cost" class="num" style="float:right;color:var(--ink-2)"></span></h2>
+    <div id="belief">
+      <div id="conf" class="num">–<small>conf</small></div>
+      <div id="runmeta">the fovea is idle — ask something</div>
+    </div>
+    <div id="ansbody"></div>
+    <div id="cites"></div>
+    <div id="integrity"></div>
+    <div id="chartwrap"><canvas id="chart"></canvas></div>
+  </div>
+
+  <div class="card" id="feed">
+    <h2>Saccade log — the mind, live</h2>
+    <div id="feedlist"></div>
+  </div>
+
+  <div class="card" id="map">
+    <h2>Fovea map — where curiosity has landed</h2>
+    <div id="mapgrid">
+      <div id="clipwrap">
+        <video id="clip" muted playsinline preload="metadata"></video>
+        <div id="cliplabel">the eye — idle</div>
+      </div>
+      <div id="vrows"></div>
+    </div>
+  </div>
+
+  <div id="receipt">
+    <span><b class="num" id="r-q">0</b> questions · <b class="num" id="r-spent">0¢</b></span>
+    <span>reused <b class="num" id="r-saved">0¢</b> of past perception</span>
+    <span class="cf" id="r-cf"></span>
+    <button id="expand">itemized ▴</button>
+  </div>
+  <div id="items"></div>
+</div>
+<div id="tip"></div>
+<div id="toast"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const mmss = (s) => { s = Math.max(0, Math.round(s||0)); return String(Math.floor(s/60)).padStart(2,"0") + ":" + String(s%60).padStart(2,"0"); };
+const cents = (c, est=false) => (est ? "~" : "") + (Math.round(c*10)/10) + "¢";
+
+/* ── state ─────────────────────────────────────────────── */
+const S = {
+  videos: [], coverage: {}, session: {}, counterfactual: {},
+  mode: "idle",                       // idle | ask | compare
+  runs: {},                           // run → {kind:"solo"|"A"|"B", budget, curve:[], answer, conf, done}
+  order: [],                          // run ids in arrival order for current question
+  activeQuestion: null,
+  lastReceipt: null,
+  liveRegion: null,                   // {video_id,start_s,end_s,t0} pulse on map
+  replaying: true,
+};
+
+/* ── websocket ─────────────────────────────────────────── */
+let ws, wsTries = 0;
+function connect() {
+  S.replaying = true;   // history replay (incl. reconnects) renders unanimated
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  ws.onopen = () => { wsTries = 0; };
+  ws.onmessage = (m) => handle(JSON.parse(m.data));
+  ws.onclose = () => { setTimeout(connect, Math.min(5000, 400 * ++wsTries)); toast("reconnecting…"); };
+}
+refreshState().then(connect);   // roster first, so replayed events resolve names
+
+function toast(msg, ms=1800) {
+  const t = $("toast"); t.textContent = msg; t.style.display = "block";
+  clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", ms);
+}
+
+async function refreshState() {
+  try {
+    const r = await fetch("/api/state"); const st = await r.json();
+    S.videos = st.videos; S.coverage = st.coverage; S.session = st.session;
+    S.counterfactual = st.counterfactual;
+    S.sessionCap = st.session_cap_cents; S.sessionSpent = st.session_spent_cents;
+    drawMap(); drawSession();
+  } catch (e) { setTimeout(refreshState, 1500); /* server warming up */ }
+}
+
+/* ── event handling ────────────────────────────────────── */
+function runSlot(run) {
+  if (!S.runs[run]) {
+    const kind = run.startsWith("cmpA_") ? "A" : run.startsWith("cmpB_") ? "B" : "solo";
+    S.runs[run] = { kind, curve: [], answer: "", conf: null, done: false, budget: null, spent: 0 };
+    S.order.push(run);
+  }
+  return S.runs[run];
+}
+
+function handle(ev) {
+  const { type, run, payload: p } = ev;
+  if (type === "live") { S.replaying = false; drawAll(); return; }
+  const anim = !S.replaying;
+  // live spend is authoritative on every event, not just beliefs
+  if (S.runs[run] && ev.spent_cents > (S.runs[run].spent || 0)) {
+    S.runs[run].spent = ev.spent_cents;
+    if (!S.replaying) drawAnswer();
+  }
+
+  if (type === "compare_start") {
+    S.mode = "compare"; S.runs = {}; S.order = []; S.activeQuestion = p.question;
+    clearFeed(); feedItem("↺", `A/B: “${esc(p.question)}” at ${p.budgets[0]}¢ vs ${p.budgets[1]}¢ — memory off`, "", "", anim);
+  }
+  else if (type === "ask_start") {
+    if (S.mode !== "compare" || !(run.startsWith("cmpA_") || run.startsWith("cmpB_"))) {
+      S.mode = "ask"; S.runs = {}; S.order = []; clearFeed();
+    }
+    const r = runSlot(run);
+    r.budget = p.budget_cents;
+    S.activeQuestion = p.question;
+    setBusy(true);
+    if (S.mode !== "compare") {
+      $("runmeta").innerHTML = `<b class="num">0¢</b> of ${cents(p.budget_cents)} · glancing…`;
+      $("ansbody").innerHTML = `<div class="prov">…</div>`;
+      $("cites").innerHTML = ""; $("integrity").innerHTML = "";
+    }
+    feedItem("▶", `${labelFor(run)}“${esc(p.question)}” — budget ${cents(p.budget_cents)}` +
+      (p.clamped ? ` (clamped by session cap)` : ``) + (p.use_recall ? "" : " · memory off"), "", "", anim);
+  }
+  else if (type === "recall") {
+    const n = p.hits.length;
+    const contested = p.hits.filter(h => h.state === "contested").length;
+    feedItem("↺", `recalled <span class="loc">${n} memo${n>1?"s":""}</span> — ${cents(p.saved_cents)} of past perception available free` +
+      (contested ? ` <span class="badge contested">${contested} CONTESTED</span>` : ""),
+      "", "0¢", anim);
+  }
+  else if (type === "glance_start") {
+    feedItem("◌", `glance “${esc(p.query)}”`, p.rationale, cents(p.price_cents, true), anim);
+  }
+  else if (type === "glance_result") {
+    const n = (p.hits||[]).length;
+    lastFeedResult(n ? `${n} hit(s): ` + p.hits.slice(0,3).map(h => vidName(h.tl_video_id) + " @ " + mmss(h.start_s)).join(" · ") : "no hits");
+  }
+  else if (type === "saccade_start") {
+    S.liveRegion = { video_id: p.video_id, start_s: p.start_s, end_s: p.end_s, t0: Date.now() };
+    feedItem("●", `saccade <span class="loc">${esc(p.video_id)} ${mmss(p.start_s)}–${mmss(p.end_s)}</span> — “${esc(p.question)}”`,
+      p.rationale, cents(p.price_cents), anim);
+    if (anim) playClip(p.video_id, p.start_s, p.end_s, "watching");
+    drawMap();
+  }
+  else if (type === "saccade_result") {
+    lastFeedResult(esc(String(p.text || "").slice(0, 300)));
+    bumpCoverage(p.video_id, p.start_s, p.end_s);
+    drawMap();
+  }
+  else if (type === "verify_start") {
+    feedItem("⁇", `verify via second model — “${esc(p.claim)}”`, p.rationale, cents(p.price_cents, true), anim);
+  }
+  else if (type === "verify_result") {
+    const stands = p.state === "verified";
+    const el = lastFeed(); if (el) {
+      const cls = stands ? "verify-ok" : (p.state === "contested" ? "verify-bad" : null);
+      if (cls) el.classList.add(cls);   // add("") throws SyntaxError
+      el.querySelector(".ic").textContent = stands ? "✓" : (p.state === "contested" ? "✗" : "·");
+    }
+    let msg;
+    if (p.state === "verified") {
+      msg = `Marengo independently confirms <span class="badge verified">VERIFIED</span>`;
+    } else if (p.state === "contested") {
+      msg = (p.found && p.expect === "refutes")
+        ? `rival hypothesis IS independently found <span class="badge contested">CONTESTED</span>`
+        : `second route does not find it <span class="badge contested">CONTESTED</span>`;
+      if (p.counts) msg += ` <span class="num">(${p.counts.confirms}✓/${p.counts.contradicts}✗)</span>`;
+    } else {
+      msg = `rival not found — weak evidence, observation survives unupgraded`;
+    }
+    lastFeedResult(msg, true);
+  }
+  else if (type === "belief") {
+    const r = runSlot(run);
+    r.curve.push({ x: p.spent_cents, y: p.confidence, note: p.note });
+    r.answer = p.answer; r.conf = p.confidence; r.spent = p.spent_cents;
+    feedItem("△", `belief → <b class="num">${p.confidence.toFixed(2)}</b>`, p.note, "", anim);
+    drawAnswer(); drawChart();
+  }
+  else if (type === "final") {
+    const r = runSlot(run);
+    r.done = true; r.final = p; r.answer = p.answer; r.conf = p.confidence; r.spent = p.spent_cents;
+    r.curve.push({ x: p.spent_cents, y: p.confidence, note: "final · " + p.stop_reason });
+    feedItem("■", `${labelFor(run)}final — <b class="num">${p.confidence.toFixed(2)}</b> conf at <b class="num">${cents(p.spent_cents)}</b> (${esc(p.stop_reason)})`, "", "", anim);
+    drawAnswer(); drawChart();
+  }
+  else if (type === "receipt") { S.lastReceipt = p; drawSession(true); }
+  else if (type === "error") {
+    feedItem("!", `error in ${esc(p.tool || p.where || "run")}`, esc(p.error||""), "", anim, "err");
+  }
+  else if (type === "idle") { setBusy(false); refreshState(); }
+
+  if (!S.replaying) {
+    $("live-cost").textContent = currentSpendLine();
+  }
+}
+
+function labelFor(run) {
+  const r = S.runs[run];
+  return r && r.kind !== "solo" ? `<b>[${r.kind === "A" ? "low" : "high"}]</b> ` : "";
+}
+function vidName(tl) { const v = S.videos.find(v => v.tl_video_id === tl); return v ? v.id : (tl||"").slice(0,6); }
+function currentSpendLine() {
+  const runs = S.order.map(k => S.runs[k]);
+  if (!runs.length) return "";
+  const spent = runs.reduce((a,r) => a + (r.spent||0), 0);
+  const budget = runs.reduce((a,r) => a + (r.budget||0), 0);
+  return `${cents(spent)} of ${cents(budget)}`;
+}
+
+/* ── feed ──────────────────────────────────────────────── */
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+// minimal markdown: **bold**, *em*, newlines — applied to already-escaped text
+const md = (s) => esc(s)
+  .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+  .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
+  .replace(/\n/g, "<br>");
+function clearFeed() { $("feedlist").innerHTML = ""; }
+function feedItem(icon, title, why, cost, anim, cls="") {
+  const d = document.createElement("div");
+  d.className = "fe " + cls; if (!anim) d.style.animation = "none";
+  d.innerHTML = `<div class="ic">${icon}</div><div class="ttl">${title}</div>` +
+    `<div class="cost num">${cost}</div>` + (why ? `<div class="why">${esc(why)}</div>` : "");
+  const list = $("feedlist"); list.prepend(d);
+  while (list.children.length > 120) list.lastChild.remove();
+  return d;
+}
+function lastFeed() { return $("feedlist").firstElementChild; }
+function lastFeedResult(html, isHtml=false) {
+  const el = lastFeed(); if (!el) return;
+  const r = document.createElement("div"); r.className = "res"; r.innerHTML = html;
+  el.appendChild(r);
+}
+
+/* ── answer card ───────────────────────────────────────── */
+function drawAnswer() {
+  const runs = S.order.map(k => S.runs[k]).filter(Boolean);
+  if (!runs.length) return;
+  if (S.mode === "compare") {
+    const rows = runs.map(r =>
+      `<div class="compare-row"><span class="chip">${r.kind === "A" ? "low" : "high"} · ${cents(r.budget||0)}</span> ` +
+      `<b class="num">${r.conf != null ? r.conf.toFixed(2) : "–"}</b> — ${esc(r.answer||"…")}</div>`).join("");
+    $("ansbody").innerHTML = rows;
+    const last = runs[runs.length-1];
+    $("conf").innerHTML = `${last.conf != null ? last.conf.toFixed(2) : "–"}<small>conf</small>`;
+    $("runmeta").innerHTML = `A/B — <b>you can buy accuracy</b>`;
+    $("cites").innerHTML = ""; $("integrity").innerHTML = "";
+    return;
+  }
+  const r = runs[0];
+  $("conf").innerHTML = `${r.conf != null ? r.conf.toFixed(2) : "–"}<small>conf</small>`;
+  const st = r.done ? `final · ${esc(r.final.stop_reason)}` : "converging…";
+  $("runmeta").innerHTML = `<b class="num">${cents(r.spent||0)}</b> of ${cents(r.budget||0)} · ${st}`;
+  $("ansbody").innerHTML = `<div class="${r.done ? "" : "prov"}">${md(r.answer || "…")}</div>`;
+  if (r.done) {
+    $("cites").innerHTML = (r.final.citations||[]).map((c, i) => {
+      const span = c.start_s != null ? ` ${mmss(c.start_s)}–${mmss(c.end_s)}` : "";
+      return `<a class="chip v" data-cite="${i}" title="${esc(c.claim)}">${esc(c.video_id || c.obs_id)}${span}</a>`;
+    }).join("");
+    $("cites").querySelectorAll("[data-cite]").forEach(el => el.onclick = () => {
+      const c = r.final.citations[+el.dataset.cite];
+      if (c && c.start_s != null) playClip(c.video_id, c.start_s, c.end_s, "replaying citation");
+    });
+    const ig = r.final.integrity || {};
+    let bits = [];
+    if (ig.citations_checked) {
+      bits.push(ig.citations_bogus && ig.citations_bogus.length
+        ? `<span class="flag">▲ ${ig.citations_bogus.length} fabricated citation(s) dropped by the ledger</span>`
+        : `<span class="ok">✓ ${ig.citations_valid} citation(s) verified against the perception ledger</span>`);
+    }
+    if (ig.has_verified_support) bits.push(`<span class="ok">✓ cross-model verified</span>`);
+    else if (ig.unverified_high_confidence) bits.push(`<span class="flag">▲ high confidence on a single route</span>`);
+    if (r.final.reused_cited_cents) bits.push(`<span>↺ answer built on ${cents(r.final.reused_cited_cents)} of remembered perception</span>`);
+    $("integrity").innerHTML = bits.join(" · ");
+  } else { $("cites").innerHTML = ""; $("integrity").innerHTML = ""; }
+}
+
+/* ── hero chart: confidence vs cents ───────────────────── */
+const chart = $("chart");
+function drawChart() {
+  const ctx = chart.getContext("2d");
+  const W = chart.clientWidth, H = chart.clientHeight, dpr = devicePixelRatio || 1;
+  chart.width = W * dpr; chart.height = H * dpr; ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,W,H);
+  const padL = 30, padR = 46, padT = 12, padB = 22;
+  const runs = S.order.map(k => S.runs[k]).filter(r => r && r.curve.length);
+  const maxBudget = Math.max(4, ...S.order.map(k => S.runs[k].budget || 0),
+                             ...runs.flatMap(r => r.curve.map(p => p.x)));
+  const x = (v) => padL + (W-padL-padR) * (v / maxBudget);
+  const y = (v) => padT + (H-padT-padB) * (1 - v);
+
+  // grid: confidence rubric lines; 0.85 is the labeled target
+  ctx.fillStyle = css("--muted"); ctx.font = "10.5px " + css("--font");
+  for (const g of [0.3, 0.5, 0.7, 0.85, 0.95]) {
+    const target = g === 0.85;
+    ctx.strokeStyle = target ? css("--baseline") : css("--grid");
+    ctx.lineWidth = 1;
+    if (target) ctx.setLineDash([5, 4]);
+    ctx.beginPath(); ctx.moveTo(padL, y(g)+0.5); ctx.lineTo(W-padR, y(g)+0.5); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = target ? css("--ink-2") : css("--muted");
+    ctx.fillText(target ? "0.85 target" : g.toFixed(2), 2, y(g)+3.5);
+    ctx.fillStyle = css("--muted");
+  }
+  // x axis ticks (cents)
+  ctx.strokeStyle = css("--baseline");
+  ctx.beginPath(); ctx.moveTo(padL, H-padB+0.5); ctx.lineTo(W-padR, H-padB+0.5); ctx.stroke();
+  ctx.fillStyle = css("--muted");
+  const step = maxBudget > 20 ? 10 : maxBudget > 8 ? 5 : 2;
+  for (let c = 0; c <= maxBudget; c += step) {
+    ctx.fillText(c + "¢", x(c)-6, H-7);
+  }
+  ctx.fillText("cents spent →", W-padR-70, H-7);
+
+  for (const r of runs) {
+    const color = r.kind === "A" ? css("--s2") : css("--s1");
+    // budget end-cap
+    if (r.budget) {
+      ctx.strokeStyle = color; ctx.globalAlpha = 0.35; ctx.setLineDash([3,4]);
+      ctx.beginPath(); ctx.moveTo(x(r.budget)+0.5, padT); ctx.lineTo(x(r.budget)+0.5, H-padB); ctx.stroke();
+      ctx.setLineDash([]); ctx.globalAlpha = 1;
+    }
+    // step line
+    ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath();
+    r.curve.forEach((p, i) => {
+      const px = x(p.x), py = y(p.y);
+      if (i === 0) ctx.moveTo(px, py);
+      else { ctx.lineTo(px, y(r.curve[i-1].y)); ctx.lineTo(px, py); }
+    });
+    ctx.stroke();
+    // points
+    for (const p of r.curve) {
+      ctx.fillStyle = color; ctx.beginPath(); ctx.arc(x(p.x), y(p.y), 4, 0, 7); ctx.fill();
+      ctx.strokeStyle = css("--surface"); ctx.lineWidth = 2; ctx.stroke();
+    }
+    // direct label at line end
+    const last = r.curve[r.curve.length-1];
+    ctx.fillStyle = color; ctx.font = "600 11px " + css("--font");
+    const lbl = (r.kind === "solo") ? last.y.toFixed(2) :
+      `${r.kind === "A" ? "low" : "high"} ${cents(r.budget||0)}`;
+    ctx.fillText(lbl, Math.min(x(last.x)+8, W-padR+2), y(last.y)+4);
+  }
+  chart._geom = { x, y, maxBudget, runs, padL, padR };
+}
+chart.addEventListener("mousemove", (e) => {
+  const g = chart._geom; if (!g) return hideTip();
+  const rect = chart.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  let best = null, bd = 18;
+  for (const r of g.runs) for (const p of r.curve) {
+    const d = Math.hypot(g.x(p.x)-mx, g.y(p.y)-my);
+    if (d < bd) { bd = d; best = p; }
+  }
+  if (best) showTip(e, `<b class="num">${best.y.toFixed(2)}</b> at <b class="num">${cents(best.x)}</b><div class="t2">${esc(best.note||"")}</div>`);
+  else hideTip();
+});
+chart.addEventListener("mouseleave", hideTip);
+
+/* ── the eye: ambient clip window ──────────────────────── */
+const clip = $("clip");
+let clipStop = null;
+function playClip(videoId, start_s, end_s, verb) {
+  const v = S.videos.find(x => x.id === videoId);
+  if (!v || !v.media_url) return;
+  const src = location.origin + v.media_url;
+  if (!clip.src || !clip.src.endsWith(v.media_url)) clip.src = src;
+  clip.currentTime = start_s;
+  clip.play().catch(() => {});
+  $("cliplabel").innerHTML = `the eye — <b>${esc(verb)}</b> ${esc(videoId)} ` +
+    `<span class="num">${mmss(start_s)}–${mmss(end_s)}</span>`;
+  if (clipStop) clearInterval(clipStop);
+  clipStop = setInterval(() => {
+    if (clip.currentTime >= end_s) {
+      clip.pause(); clearInterval(clipStop); clipStop = null;
+      $("cliplabel").innerHTML = `the eye — paused at <span class="num">${mmss(end_s)}</span>`;
+    }
+  }, 120);
+}
+
+/* ── fovea map ─────────────────────────────────────────── */
+// sequential blue ramp on dark surface: near-zero recedes into the surface
+const RAMP = ["#1a1a19", "#104281", "#1c5cab", "#2a78d6", "#5598e7", "#86b6ef"];
+function heatColor(v) {
+  if (v <= 0) return RAMP[0];
+  const t = Math.min(1, v) * (RAMP.length - 2);
+  return RAMP[1 + Math.round(t)] || RAMP[RAMP.length-1];
+}
+function bumpCoverage(videoId, s, e) {
+  const cov = S.coverage[videoId]; if (!cov || !cov.duration_s) return;
+  const per = cov.duration_s / cov.buckets.length;
+  for (let b = Math.floor(s/per); b <= Math.min(cov.buckets.length-1, Math.floor(e/per)); b++)
+    cov.buckets[b] = Math.min(1, (cov.buckets[b]||0) + Math.max(0.34, (Math.min(e,(b+1)*per)-Math.max(s,b*per))/per));
+  cov.regions.push({ start_s: s, end_s: e, kind: "saccade", state: "glanced" });
+  cov.foveated_s = null; // stale until next /api/state
+}
+function drawMap() {
+  const rows = $("vrows");
+  if (rows.children.length !== S.videos.length) {
+    rows.innerHTML = "";
+    for (const v of S.videos) {
+      const d = document.createElement("div"); d.className = "vrow";
+      d.innerHTML = `<div class="vname"><b>${esc(v.id)}</b>${esc(v.title)} · ${mmss(v.duration_s)} · ` +
+                    `retina ${cents(v.retina_cost_cents||0)} · <span data-pct="${esc(v.id)}">0%</span> foveated</div>` +
+                    `<canvas data-vid="${esc(v.id)}"></canvas>`;
+      rows.appendChild(d);
+      const cv = d.querySelector("canvas");
+      cv.addEventListener("mousemove", (e) => mapTip(e, cv, v.id));
+      cv.addEventListener("mouseleave", hideTip);
+    }
+  }
+  for (const cv of rows.querySelectorAll("canvas")) paintStrip(cv, cv.dataset.vid);
+  for (const el of rows.querySelectorAll("[data-pct]")) {
+    const cov = S.coverage[el.dataset.pct];
+    if (cov && cov.pct != null) el.textContent = cov.pct.toFixed(1) + "%";
+  }
+}
+function paintStrip(cv, vid) {
+  const cov = S.coverage[vid]; if (!cov) return;
+  const ctx = cv.getContext("2d");
+  const W = cv.clientWidth, H = cv.clientHeight, dpr = devicePixelRatio || 1;
+  cv.width = W*dpr; cv.height = H*dpr; ctx.setTransform(dpr,0,0,dpr,0,0);
+  const n = cov.buckets.length, bw = W / n;
+  for (let i = 0; i < n; i++) {
+    ctx.fillStyle = heatColor(cov.buckets[i]);
+    ctx.fillRect(i*bw, 0, Math.ceil(bw)-0.5, H);   // 0.5px gap = spacer
+  }
+  // verified / contested notches (labeled in tooltip; color not alone)
+  for (const r of cov.regions || []) {
+    if (r.state === "verified" || r.state === "contested") {
+      const x0 = (r.start_s / cov.duration_s) * W, x1 = (r.end_s / cov.duration_s) * W;
+      ctx.fillStyle = r.state === "verified" ? css("--good") : css("--bad");
+      ctx.fillRect(x0, 0, Math.max(2, x1-x0), 3);
+    }
+  }
+  // live pulse
+  if (S.liveRegion && S.liveRegion.video_id === vid && Date.now() - S.liveRegion.t0 < 30000) {
+    const a = 0.45 + 0.3 * Math.sin(Date.now() / 240);
+    const x0 = (S.liveRegion.start_s / cov.duration_s) * W;
+    const x1 = (S.liveRegion.end_s / cov.duration_s) * W;
+    ctx.strokeStyle = css("--s1"); ctx.globalAlpha = a; ctx.lineWidth = 2;
+    ctx.strokeRect(x0+1, 1, Math.max(3, x1-x0-2), H-2);
+    ctx.globalAlpha = 1;
+  }
+}
+setInterval(() => {
+  if (!S.liveRegion) return;
+  if (Date.now() - S.liveRegion.t0 >= 30000) { S.liveRegion = null; }  // stop repainting
+  drawMap();
+}, 120);
+function mapTip(e, cv, vid) {
+  const cov = S.coverage[vid]; if (!cov || !cov.duration_s) return;
+  const rect = cv.getBoundingClientRect();
+  const t = ((e.clientX - rect.left) / rect.width) * cov.duration_s;
+  const here = (cov.regions||[]).filter(r => r.start_s <= t && t <= r.end_s);
+  let html = `<b class="num">${mmss(t)}</b>`;
+  if (here.length) {
+    html += here.slice(0,3).map(r =>
+      `<div class="t2">${r.kind} ${mmss(r.start_s)}–${mmss(r.end_s)} · ${esc(r.state)}</div>`).join("");
+  } else html += `<div class="t2">unobserved — the fovea never needed to look here</div>`;
+  showTip(e, html);
+}
+
+/* ── session strip & receipt ───────────────────────────── */
+function drawSession(fromRun=false) {
+  const t = S.session || {};
+  $("r-q").textContent = t.questions_n ?? 0;
+  $("r-spent").textContent = cents(t.questions_cents ?? 0);
+  $("r-saved").textContent = cents(t.saved_cents ?? 0);
+  const cf = (S.lastReceipt && S.lastReceipt.counterfactual) || S.counterfactual || {};
+  if (cf.eager_1x_cents) {
+    $("r-cf").innerHTML =
+      `eager over all ${cf.corpus_min} min: <b class="num">${cents(cf.eager_1x_cents)}</b> (1 pass) / ` +
+      `<b class="num">${cents(cf.eager_3x_cents)}</b> (GraphRAG-style 3×) · ` +
+      `fovea total incl. retina: <b class="num">${cents(cf.total_cash_cents)}</b>` +
+      (cf.marginal_multiple
+        ? ` · avg question <b class="num">${cents(cf.avg_question_cents)}</b> — <b class="num">${cf.marginal_multiple}×</b> cheaper than re-watching everything`
+        : "");
+  }
+  $("sess").innerHTML = `<span>corpus <b class="num">${(S.videos||[]).length}</b> video(s)</span>` +
+    `<span>session <b class="num">${cents(S.sessionSpent ?? 0)}</b> / ${cents(S.sessionCap ?? 0)} cap</span>`;
+  if (S.lastReceipt) {
+    const r = S.lastReceipt.receipt;
+    const items = r.items.map(i =>
+      `<tr><td>${esc(i.kind)}</td><td>${esc(i.detail)}</td><td class="num">${cents(i.cents, i.estimated)}</td></tr>`).join("");
+    const llm = r.llm && r.llm.tokens_in
+      ? `<tr><td>llm loop</td><td class="num">${r.llm.tokens_in.toLocaleString()} in / ${r.llm.tokens_out.toLocaleString()} out tok</td><td class="num">~${(Math.round(r.llm.cents_est*10)/10)}¢</td></tr>`
+      : "";
+    $("items").innerHTML = `<table><tr><td colspan="2"><b>last question, itemized</b></td>` +
+      `<td class="num"><b>${cents(r.spent_cents)}</b></td></tr>${items}${llm}</table>` +
+      `<div style="color:var(--muted);font-size:11px;margin-top:6px">~ = estimated (per-call plan rates & LLM tokens); per-minute rates are published prices</div>`;
+  }
+}
+$("expand").onclick = () => {
+  const el = $("items"); el.style.display = el.style.display === "block" ? "none" : "block";
+};
+
+/* ── tooltip ───────────────────────────────────────────── */
+function showTip(e, html) {
+  const t = $("tip"); t.innerHTML = html; t.style.display = "block";
+  const pad = 12;
+  let x = e.clientX + pad, y = e.clientY + pad;
+  const r = t.getBoundingClientRect();
+  if (x + r.width > innerWidth - 8) x = e.clientX - r.width - pad;
+  if (y + r.height > innerHeight - 8) y = e.clientY - r.height - pad;
+  t.style.left = x + "px"; t.style.top = y + "px";
+}
+function hideTip() { $("tip").style.display = "none"; }
+
+/* ── controls ──────────────────────────────────────────── */
+$("budget").oninput = () => $("budgetv").textContent = $("budget").value + "¢";
+function setBusy(b) {
+  $("go").disabled = b; $("cmp").disabled = b;
+  $("spinner").style.display = b ? "block" : "none";
+}
+async function submit(compare) {
+  const q = $("q").value.trim();
+  if (!q) { toast("type a question first"); return; }
+  setBusy(true);
+  try {
+    const res = await fetch("/api/ask", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: q, budget_cents: +$("budget").value, compare }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      toast(err.error || `request failed (${res.status})`); setBusy(false);
+    }
+  } catch (e) { toast("request failed — server unreachable"); setBusy(false); }
+}
+$("go").onclick = () => submit(false);
+$("cmp").onclick = () => submit(true);
+$("q").addEventListener("keydown", (e) => { if (e.key === "Enter") submit(e.altKey); });
+
+function drawAll() { drawAnswer(); drawChart(); drawMap(); drawSession(); }
+addEventListener("resize", () => { drawChart(); drawMap(); });
+</script>
+</body>
+</html>

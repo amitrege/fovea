@@ -1,0 +1,25 @@
+[project]
+name = "video-agent-demo"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "boto3>=1.43.60",
+    "neo4j>=6.2.0",
+    "python-dotenv>=1.2.2",
+    "strands-agents[anthropic]>=1.50.2",
+    "strands-agents-tools>=0.8.5",
+    "twelvelabs>=1.3.1",
+    "fastapi>=0.141.1",
+    "websockets>=17.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
