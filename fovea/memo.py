@@ -398,10 +398,14 @@ class MemoGraph:
             "marginal_multiple": (round(one_pass / avg_q, 1) if avg_q else None),
         }
 
-    def reset(self) -> None:
+    def reset_learning(self) -> None:
+        """Forget everything learned; keep the indexed videos (paid infrastructure)."""
         self.run("MATCH (o:Obs) DETACH DELETE o")
         self.run("MATCH (q:Q) DETACH DELETE q")
         self.run("MATCH (e:Ent) DETACH DELETE e")
+
+    def reset(self) -> None:
+        self.reset_learning()
         self.run("MATCH (v:Video) WHERE v.fovea = true DETACH DELETE v")
 
 

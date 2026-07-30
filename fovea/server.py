@@ -101,6 +101,19 @@ async def api_ask(body: AskBody):
     return {"mode": "ask", "budget_cents": body.budget_cents or cfg.default_budget_cents}
 
 
+@app.post("/api/reset")
+async def api_reset():
+    """Start fresh: forget all learning (keep indexed videos). Refused mid-run."""
+    with _lock:
+        if _active["run"]:
+            return JSONResponse({"error": "a run is active — wait for it to finish"},
+                                status_code=409)
+    get_memo().reset_learning()
+    bus.clear_history()
+    bus.emit("fresh", "system", {})
+    return {"ok": True}
+
+
 @app.get("/api/state")
 async def api_state():
     m = get_memo()

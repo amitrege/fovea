@@ -94,3 +94,7 @@ class EventBus:
     def run_events(self, run: str) -> list[Event]:
         with self._lock:
             return [e for e in self.history if e.run == run]
+
+    def clear_history(self) -> None:
+        with self._lock:
+            self.history.clear()
