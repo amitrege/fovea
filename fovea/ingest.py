@@ -51,6 +51,27 @@ def ingest(source: str, video_id: str | None = None, title: str | None = None,
     if size_mb > 2000:
         print("warning: >2GB exceeds Pegasus 1.5's input limit — saccades may fail")
 
+    # Preflight with ffprobe (if present) BEFORE spending: Marengo rejects
+    # <360x360 and >5184x2160 (learned the hard way: 426x240 → 400).
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=width,height", "-of", "csv=p=0", str(local)],
+            capture_output=True, text=True, timeout=30)
+        w, h = (int(x) for x in out.stdout.strip().split(",")[:2])
+        print(f"resolution: {w}x{h}")
+        if w < 360 or h < 360:
+            print(f"ABORT: {w}x{h} is below TwelveLabs' 360x360 minimum — "
+                  "pick a higher-resolution source.")
+            return 1
+        if w > 5184 or h > 2160:
+            print(f"ABORT: {w}x{h} exceeds the 5184x2160 maximum.")
+            return 1
+    except FileNotFoundError:
+        print("(ffprobe not found — skipping resolution preflight)")
+    except Exception as e:
+        print(f"(resolution preflight skipped: {e})")
+
     video_id = video_id or slugify(local.stem)
     title = title or local.stem
 

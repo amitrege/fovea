@@ -74,6 +74,9 @@
 
   /* answer */
   #answer { grid-area: answer; }
+  #status { padding: 4px 14px 0; color: var(--s1); font-size: 13.5px; font-weight: 600;
+            min-height: 20px; }
+  #status.done { color: var(--good); }
   #belief { padding: 2px 14px 8px; display: flex; align-items: baseline; gap: 14px; }
   #conf { font-size: 34px; font-weight: 700; }
   #conf small { font-size: 13px; color: var(--muted); font-weight: 500; margin-left: 2px; }
@@ -90,6 +93,10 @@
   #integrity { padding: 0 14px 8px; font-size: 11.5px; color: var(--muted); }
   #integrity .ok { color: var(--good); }
   #integrity .flag { color: var(--warn); }
+  #saved { margin: 4px 14px 8px; padding: 8px 12px; border: 1px solid var(--good);
+           border-radius: 8px; font-size: 14px; color: var(--ink); display: none; }
+  #saved b { color: var(--good); }
+  #saved .why2 { color: var(--muted); font-size: 12px; }
   #chartwrap { padding: 4px 10px 12px; }
   #chart { display: block; width: 100%; height: 190px; }
 
@@ -105,10 +112,15 @@
   .fe .ttl { font-size: 14px; color: var(--ink); }
   .fe .ttl .loc { color: var(--s1); font-weight: 600; }
   .fe .cost { color: var(--ink-2); font-size: 13.5px; text-align: right; white-space: nowrap; }
-  .fe .why { grid-column: 2 / 4; color: var(--muted); font-size: 13px; }
+  .fe { cursor: pointer; }
+  .fe .why { grid-column: 2 / 4; color: var(--muted); font-size: 13px;
+             display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical;
+             overflow: hidden; }
   .fe .res { grid-column: 2 / 4; color: var(--ink-2); font-size: 13.5px;
              border-left: 2px solid var(--grid); padding-left: 8px; margin-top: 2px;
-             max-height: 76px; overflow: hidden; }
+             display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+             overflow: hidden; }
+  .fe.open .why, .fe.open .res { -webkit-line-clamp: unset; max-height: none; }
   .fe.verify-ok .ic { color: var(--good); }
   .fe.verify-bad .ic { color: var(--bad); }
   .fe.err .ttl, .fe.err .ic { color: var(--bad); }
@@ -161,7 +173,7 @@
 <div id="app">
   <div id="hdr">
     <div class="brand">F<em>O</em>VEA</div>
-    <div class="tag">watch only what the question needs · test-time compute for video</div>
+    <div class="tag">it watches only what your question needs — and shows you the bill</div>
     <div class="sess num" id="sess"></div>
   </div>
 
@@ -178,24 +190,26 @@
   </div>
 
   <div class="card" id="answer">
-    <h2>Answer <span id="live-cost" class="num" style="float:right;color:var(--ink-2)"></span></h2>
+    <h2>Answer — and how sure it is <span id="live-cost" class="num" style="float:right;color:var(--ink-2)"></span></h2>
+    <div id="status">idle — ask a question about the videos below</div>
     <div id="belief">
-      <div id="conf" class="num">–<small>conf</small></div>
-      <div id="runmeta">the fovea is idle — ask something</div>
+      <div id="conf" class="num">–<small>sure</small></div>
+      <div id="runmeta"></div>
     </div>
     <div id="ansbody"></div>
     <div id="cites"></div>
     <div id="integrity"></div>
+    <div id="saved"></div>
     <div id="chartwrap"><canvas id="chart"></canvas></div>
   </div>
 
   <div class="card" id="feed">
-    <h2>Saccade log — the mind, live</h2>
+    <h2>What it's doing — every look, priced <span style="float:right;color:var(--muted);font-weight:400;text-transform:none;letter-spacing:0">click a row for detail</span></h2>
     <div id="feedlist"></div>
   </div>
 
   <div class="card" id="map">
-    <h2>Fovea map — where curiosity has landed</h2>
+    <h2>Where it has looked <span style="float:right;color:var(--muted);font-weight:400;text-transform:none;letter-spacing:0">bright = watched · dark = never needed to</span></h2>
     <div id="mapgrid">
       <div id="clipwrap">
         <video id="clip" muted playsinline preload="metadata"></video>
@@ -271,6 +285,10 @@ function runSlot(run) {
   return S.runs[run];
 }
 
+function setStatus(html, done=false) {
+  const s = $("status"); s.innerHTML = html; s.className = done ? "done" : "";
+}
+
 function handle(ev) {
   const { type, run, payload: p } = ev;
   if (type === "live") { S.replaying = false; drawAll(); return; }
@@ -279,6 +297,16 @@ function handle(ev) {
   if (S.runs[run] && ev.spent_cents > (S.runs[run].spent || 0)) {
     S.runs[run].spent = ev.spent_cents;
     if (!S.replaying) drawAnswer();
+  }
+  // one-line narration of what is happening RIGHT NOW
+  if (anim) {
+    if (type === "ask_start") setStatus("reading its own memory first — that part is free");
+    else if (type === "glance_start") setStatus(`searching the whole library for “${esc(p.query)}” (~½¢)`);
+    else if (type === "saccade_start") setStatus(`▶ paying to watch ${esc(p.video_id)} ${mmss(p.start_s)}–${mmss(p.end_s)} closely (${cents(p.price_cents)})`);
+    else if (type === "verify_start") setStatus("asking a second AI model to double-check that claim (~½¢)");
+    else if (type === "belief") setStatus("updating its answer…");
+    else if (type === "final") setStatus(`done — ${(p.confidence).toFixed(2)} sure after ${cents(p.spent_cents)} (${esc(p.stop_reason.replace(/_/g, " "))})`, true);
+    else if (type === "error") setStatus("a call failed — it was refunded, moving on");
   }
 
   if (type === "compare_start") {
@@ -294,7 +322,7 @@ function handle(ev) {
     S.activeQuestion = p.question;
     setBusy(true);
     if (S.mode !== "compare") {
-      $("runmeta").innerHTML = `<b class="num">0¢</b> of ${cents(p.budget_cents)} · glancing…`;
+      $("runmeta").innerHTML = `<b class="num">0¢</b> spent of ${cents(p.budget_cents)} allowed`;
       $("ansbody").innerHTML = `<div class="prov">…</div>`;
       $("cites").innerHTML = ""; $("integrity").innerHTML = "";
     }
@@ -304,12 +332,12 @@ function handle(ev) {
   else if (type === "recall") {
     const n = p.hits.length;
     const contested = p.hits.filter(h => h.state === "contested").length;
-    feedItem("↺", `recalled <span class="loc">${n} memo${n>1?"s":""}</span> — ${cents(p.saved_cents)} of past perception available free` +
-      (contested ? ` <span class="badge contested">${contested} CONTESTED</span>` : ""),
+    feedItem("↺", `remembered <span class="loc">${n} thing${n>1?"s":""}</span> from earlier questions — worth ${cents(p.saved_cents)}, free now` +
+      (contested ? ` <span class="badge contested">${contested} DISPUTED</span>` : ""),
       "", "0¢", anim);
   }
   else if (type === "glance_start") {
-    feedItem("◌", `glance “${esc(p.query)}”`, p.rationale, cents(p.price_cents, true), anim);
+    feedItem("◌", `search “${esc(p.query)}”`, p.rationale, cents(p.price_cents, true), anim);
   }
   else if (type === "glance_result") {
     const n = (p.hits||[]).length;
@@ -317,7 +345,7 @@ function handle(ev) {
   }
   else if (type === "saccade_start") {
     S.liveRegion = { video_id: p.video_id, start_s: p.start_s, end_s: p.end_s, t0: Date.now() };
-    feedItem("●", `saccade <span class="loc">${esc(p.video_id)} ${mmss(p.start_s)}–${mmss(p.end_s)}</span> — “${esc(p.question)}”`,
+    feedItem("●", `watch <span class="loc">${esc(p.video_id)} ${mmss(p.start_s)}–${mmss(p.end_s)}</span> — “${esc(p.question)}”`,
       p.rationale, cents(p.price_cents), anim);
     if (anim) playClip(p.video_id, p.start_s, p.end_s, "watching");
     drawMap();
@@ -328,7 +356,7 @@ function handle(ev) {
     drawMap();
   }
   else if (type === "verify_start") {
-    feedItem("⁇", `verify via second model — “${esc(p.claim)}”`, p.rationale, cents(p.price_cents, true), anim);
+    feedItem("⁇", `double-check with a second AI — “${esc(p.claim)}”`, p.rationale, cents(p.price_cents, true), anim);
   }
   else if (type === "verify_result") {
     const stands = p.state === "verified";
@@ -339,14 +367,14 @@ function handle(ev) {
     }
     let msg;
     if (p.state === "verified") {
-      msg = `Marengo independently confirms <span class="badge verified">VERIFIED</span>`;
+      msg = `the second AI agrees <span class="badge verified">VERIFIED</span>`;
     } else if (p.state === "contested") {
       msg = (p.found && p.expect === "refutes")
-        ? `rival hypothesis IS independently found <span class="badge contested">CONTESTED</span>`
-        : `second route does not find it <span class="badge contested">CONTESTED</span>`;
+        ? `the second AI found the OPPOSITE <span class="badge contested">DISPUTED</span>`
+        : `the second AI can't find it <span class="badge contested">DISPUTED</span>`;
       if (p.counts) msg += ` <span class="num">(${p.counts.confirms}✓/${p.counts.contradicts}✗)</span>`;
     } else {
-      msg = `rival not found — weak evidence, observation survives unupgraded`;
+      msg = `rival reading not found — the claim survives, but unproven`;
     }
     lastFeedResult(msg, true);
   }
@@ -354,14 +382,14 @@ function handle(ev) {
     const r = runSlot(run);
     r.curve.push({ x: p.spent_cents, y: p.confidence, note: p.note });
     r.answer = p.answer; r.conf = p.confidence; r.spent = p.spent_cents;
-    feedItem("△", `belief → <b class="num">${p.confidence.toFixed(2)}</b>`, p.note, "", anim);
+    feedItem("△", `now <b class="num">${p.confidence.toFixed(2)}</b> sure`, p.note, "", anim);
     drawAnswer(); drawChart();
   }
   else if (type === "final") {
     const r = runSlot(run);
     r.done = true; r.final = p; r.answer = p.answer; r.conf = p.confidence; r.spent = p.spent_cents;
     r.curve.push({ x: p.spent_cents, y: p.confidence, note: "final · " + p.stop_reason });
-    feedItem("■", `${labelFor(run)}final — <b class="num">${p.confidence.toFixed(2)}</b> conf at <b class="num">${cents(p.spent_cents)}</b> (${esc(p.stop_reason)})`, "", "", anim);
+    feedItem("■", `${labelFor(run)}final answer — <b class="num">${p.confidence.toFixed(2)}</b> sure, <b class="num">${cents(p.spent_cents)}</b> spent (${esc(p.stop_reason.replace(/_/g, " "))})`, "", "", anim);
     drawAnswer(); drawChart();
   }
   else if (type === "receipt") { S.lastReceipt = p; drawSession(true); }
@@ -398,10 +426,14 @@ const md = (s) => esc(s)
 function clearFeed() { $("feedlist").innerHTML = ""; }
 function feedItem(icon, title, why, cost, anim, cls="") {
   const d = document.createElement("div");
-  d.className = "fe " + cls; if (!anim) d.style.animation = "none";
+  d.className = "fe open " + cls; if (!anim) d.style.animation = "none";
   d.innerHTML = `<div class="ic">${icon}</div><div class="ttl">${title}</div>` +
     `<div class="cost num">${cost}</div>` + (why ? `<div class="why">${esc(why)}</div>` : "");
-  const list = $("feedlist"); list.prepend(d);
+  d.onclick = () => d.classList.toggle("open");
+  const list = $("feedlist");
+  // only the newest entry stays expanded; older ones collapse to one line
+  for (const prev of list.children) prev.classList.remove("open");
+  list.prepend(d);
   while (list.children.length > 120) list.lastChild.remove();
   return d;
 }
@@ -417,6 +449,7 @@ function drawAnswer() {
   const runs = S.order.map(k => S.runs[k]).filter(Boolean);
   if (!runs.length) return;
   if (S.mode === "compare") {
+    $("saved").style.display = "none";
     const rows = runs.map(r =>
       `<div class="compare-row"><span class="chip">${r.kind === "A" ? "low" : "high"} · ${cents(r.budget||0)}</span> ` +
       `<b class="num">${r.conf != null ? r.conf.toFixed(2) : "–"}</b> — ${esc(r.answer||"…")}</div>`).join("");
@@ -428,10 +461,11 @@ function drawAnswer() {
     return;
   }
   const r = runs[0];
-  $("conf").innerHTML = `${r.conf != null ? r.conf.toFixed(2) : "–"}<small>conf</small>`;
-  const st = r.done ? `final · ${esc(r.final.stop_reason)}` : "converging…";
-  $("runmeta").innerHTML = `<b class="num">${cents(r.spent||0)}</b> of ${cents(r.budget||0)} · ${st}`;
+  $("conf").innerHTML = `${r.conf != null ? r.conf.toFixed(2) : "–"}<small>sure</small>`;
+  const st = r.done ? "final" : "still looking…";
+  $("runmeta").innerHTML = `<b class="num">${cents(r.spent||0)}</b> spent of ${cents(r.budget||0)} allowed · ${st}`;
   $("ansbody").innerHTML = `<div class="${r.done ? "" : "prov"}">${md(r.answer || "…")}</div>`;
+  if (!r.done) $("saved").style.display = "none";
   if (r.done) {
     $("cites").innerHTML = (r.final.citations||[]).map((c, i) => {
       const span = c.start_s != null ? ` ${mmss(c.start_s)}–${mmss(c.end_s)}` : "";
@@ -452,6 +486,21 @@ function drawAnswer() {
     else if (ig.unverified_high_confidence) bits.push(`<span class="flag">▲ high confidence on a single route</span>`);
     if (r.final.reused_cited_cents) bits.push(`<span>↺ answer built on ${cents(r.final.reused_cited_cents)} of remembered perception</span>`);
     $("integrity").innerHTML = bits.join(" · ");
+    // THE ADVANTAGE, per question: what the naive alternative would have cost
+    const cf2 = S.counterfactual || {};
+    if (cf2.eager_1x_cents && r.spent != null) {
+      const naive = cf2.eager_1x_cents, saved = naive - r.spent;
+      if (saved > 0) {
+        const pct = Math.round(100 * saved / naive);
+        $("saved").style.display = "block";
+        $("saved").innerHTML =
+          `this answer cost <b class="num">${cents(r.spent)}</b> — watching all footage to answer it ` +
+          `would cost <span class="num">${cents(naive)}</span> → <b class="num">saved ${cents(saved)} (${pct}%)</b>` +
+          `<div class="why2">it only watched the moments the question needed` +
+          (r.final.reused_cited_cents ? `, and re-used ${cents(r.final.reused_cited_cents)} of footage earlier questions already paid for` : ``) +
+          `</div>`;
+      }
+    }
   } else { $("cites").innerHTML = ""; $("integrity").innerHTML = ""; }
 }
 
@@ -648,13 +697,13 @@ function drawSession(fromRun=false) {
   $("r-saved").textContent = cents(t.saved_cents ?? 0);
   const cf = (S.lastReceipt && S.lastReceipt.counterfactual) || S.counterfactual || {};
   if (cf.eager_1x_cents) {
-    $("r-cf").innerHTML =
-      `eager over all ${cf.corpus_min} min: <b class="num">${cents(cf.eager_1x_cents)}</b> (1 pass) / ` +
-      `<b class="num">${cents(cf.eager_3x_cents)}</b> (GraphRAG-style 3×) · ` +
-      `fovea total incl. retina: <b class="num">${cents(cf.total_cash_cents)}</b>` +
-      (cf.marginal_multiple
-        ? ` · avg question <b class="num">${cents(cf.avg_question_cents)}</b> — <b class="num">${cf.marginal_multiple}×</b> cheaper than re-watching everything`
-        : "");
+    const n = t.questions_n || 0;
+    const naiveTotal = cf.eager_1x_cents * n;
+    const savedTotal = naiveTotal - (t.questions_cents || 0);
+    $("r-cf").innerHTML = n && savedTotal > 0
+      ? `naive (watch everything per question): <span class="num">${cents(naiveTotal)}</span> → ` +
+        `<b class="num" style="color:var(--good)">saved ${cents(savedTotal)} (${Math.round(100*savedTotal/naiveTotal)}%)</b>`
+      : `watching everything costs <b class="num">${cents(cf.eager_1x_cents)}</b> per question asked`;
   }
   $("sess").innerHTML = `<span>corpus <b class="num">${(S.videos||[]).length}</b> video(s)</span>` +
     `<span>session <b class="num">${cents(S.sessionSpent ?? 0)}</b> / ${cents(S.sessionCap ?? 0)} cap</span>`;
